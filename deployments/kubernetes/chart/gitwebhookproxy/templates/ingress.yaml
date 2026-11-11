@@ -1,40 +1,53 @@
-{{- if .Values.gitWebhookProxy.ingress.enabled }}
+{{- if .Values.ingress.enabled }}
+{{- $fullName := include "gitwebhookproxy.fullname" . }}
+{{- $svcPort := .Values.service.port }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-{{- if .Values.gitWebhookProxy.ingress.annotations }}
-  annotations:
-{{ toYaml .Values.gitWebhookProxy.ingress.annotations | indent 4 }}
-{{- end }}
+  name: {{ $fullName }}
+  namespace: {{ .Release.Namespace }}
   labels:
-{{ include "gitwebhookproxy.labels.stakater" . | indent 4 }}
-{{ include "gitwebhookproxy.labels.chart" . | indent 4 }}
-{{- if .Values.gitWebhookProxy.useCustomName }}
-  name: {{ .Values.gitWebhookProxy.customName }}
-{{- else }}
-  name: {{ template "gitwebhookproxy.name" . }}
-{{- end }}
-spec:
-  rules:
-  - host: {{ .Values.gitWebhookProxy.ingress.host }}
-    http:
-      paths:
-      - pathType: ImplementationSpecific
-        backend:
-        {{- if .Values.gitWebhookProxy.useCustomName }}
-          service:
-            name: {{ .Values.gitWebhookProxy.customName }}
-            port:
-              number: {{ .Values.gitWebhookProxy.servicePort }}
-        {{- else }}
-          service:
-            name: {{ template "gitwebhookproxy.name" . }}
-            port:
-              number: {{ .Values.gitWebhookProxy.servicePort }}
-  tls:
-  - hosts:
-    - {{ .Values.gitWebhookProxy.ingress.host }}
-  {{- if .Values.gitWebhookProxy.ingress.tlsSecretName }}
-    secretName: {{ .Values.gitWebhookProxy.ingress.tlsSecretName }}
+    {{- include "gitwebhookproxy.labels" . | nindent 4 }}
+  {{- if or .Values.ingress.annotations .Values.gke.frontendConfig.enabled }}
+  annotations:
+    {{- if .Values.gke.frontendConfig.enabled }}
+    networking.gke.io/v1beta1.FrontendConfig: {{ include "gitwebhookproxy.frontendConfigName" . | quote }}
+    {{- end }}
+    {{- with .Values.ingress.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
   {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- with .Values.ingress.tls }}
+  tls:
+    {{- range . }}
+    - hosts:
+        {{- range .hosts }}
+        - {{ . | quote }}
+        {{- end }}
+      {{- with .secretName }}
+      secretName: {{ . }}
+      {{- end }}
+    {{- end }}
+  {{- end }}
+  rules:
+    {{- range .Values.ingress.hosts }}
+    - {{- with .host }}
+      host: {{ . | quote }}
+      {{- end }}
+      http:
+        paths:
+          {{- range .paths }}
+          - path: {{ .path }}
+            pathType: {{ default "Prefix" .pathType }}
+            backend:
+              service:
+                name: {{ $fullName }}
+                port:
+                  number: {{ $svcPort }}
+          {{- end }}
+    {{- end }}
 {{- end }}

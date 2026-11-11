@@ -1,9 +1,9 @@
-module github.com/stakater/GitWebhookProxy
+module github.com/schwichtgit/GitWebhookProxy
 
-go 1.13
+go 1.27.4
 
 require (
-	github.com/jarcoal/httpmock v1.0.4
-	github.com/julienschmidt/httprouter v1.3.0
-	github.com/namsral/flag v1.7.4-pre
+	github.com/go-chi/chi/v5 v5.5.0
+	github.com/jarcoal/httpmock v1.4.2
+	github.com/spf13/pflag v1.1.0
 )
