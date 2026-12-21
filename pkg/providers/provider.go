@@ -22,14 +22,17 @@ type Provider interface {
 	GetProviderName() string
 }
 
-func assertProviderImplementations() {
-	var _ Provider = (*GithubProvider)(nil)
-	var _ Provider = (*GitlabProvider)(nil)
-}
+// Compile-time checks that the provider types implement Provider.
+var (
+	_ Provider = (*GithubProvider)(nil)
+	_ Provider = (*GitlabProvider)(nil)
+
+	_ OptionalHeaderProvider = (*GithubProvider)(nil)
+)
 
 func NewProvider(provider string, secret string) (Provider, error) {
 	if len(provider) == 0 {
-		return nil, errors.New("Empty provider string specified")
+		return nil, errors.New("empty provider string specified")
 	}
 
 	switch strings.ToLower(provider) {
@@ -38,8 +41,14 @@ func NewProvider(provider string, secret string) (Provider, error) {
 	case GitlabProviderKind:
 		return NewGitlabProvider(secret)
 	default:
-		return nil, errors.New("Unknown Git Provider '" + provider + "' specified")
+		return nil, errors.New("unknown git provider '" + provider + "' specified")
 	}
+}
+
+// OptionalHeaderProvider is implemented by providers that accept headers
+// which are copied into the hook only when the request carries them.
+type OptionalHeaderProvider interface {
+	GetOptionalHeaderKeys() []string
 }
 
 type Hook struct {

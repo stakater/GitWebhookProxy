@@ -1,186 +1,174 @@
-# ![](assets/web/gitwebhookproxy-round-100px.png)  GitWebhookProxy
+# GitWebhookProxy
 
-[![Go Report Card](https://goreportcard.com/badge/github.com/stakater/GitWebhookProxy?style=flat-square)](https://goreportcard.com/report/github.com/stakater/GitWebhookProxy)
-[![Go Doc](https://img.shields.io/badge/godoc-reference-blue.svg?style=flat-square)](http://godoc.org/github.com/stakater/GitWebhookProxy)
-[![Release](https://img.shields.io/github/release/stakater/GitWebhookProxy.svg?style=flat-square)](https://github.com/stakater/GitWebhookProxy/releases/latest)
-[![GitHub tag](https://img.shields.io/github/tag/stakater/GitWebhookProxy.svg?style=flat-square)](https://github.com/stakater/GitWebhookProxy/releases/latest)
-[![Docker Pulls](https://img.shields.io/docker/pulls/stakater/gitwebhookproxy.svg?style=flat-square)](https://hub.docker.com/r/stakater/GitWebhookProxy/)
-[![Docker Stars](https://img.shields.io/docker/stars/stakater/gitwebhookproxy.svg?style=flat-square)](https://hub.docker.com/r/stakater/GitWebhookProxy/)
-[![MicroBadger Size](https://img.shields.io/microbadger/image-size/jumanjiman/puppet.svg?style=flat-square)](https://microbadger.com/images/stakater/GitWebhookProxy)
-[![MicroBadger Layers](https://img.shields.io/microbadger/layers/_/httpd.svg?style=flat-square)](https://microbadger.com/images/stakater/GitWebhookProxy)
-[![license](https://img.shields.io/github/license/stakater/GitWebhookProxy.svg?style=flat-square)](LICENSE)
+GitWebhookProxy receives webhooks from GitHub or GitLab, checks their signature
+or token, filters them by path and user, and forwards the accepted ones to an
+upstream service such as Jenkins. It lets you expose one small, hardened
+endpoint to the internet instead of the CI server itself.
 
-A proxy to let webhooks to reach a Jenkins instance running behind a firewall
+This repository is a fork of
+[stakater/GitWebhookProxy](https://github.com/stakater/GitWebhookProxy) and is
+maintained independently.
 
-## PROBLEM
+- Go 1.27, single static binary, FIPS 140-3 mode on by default
+- GitHub `X-Hub-Signature-256` (HMAC-SHA256) with fallback to `X-Hub-Signature`
+  (HMAC-SHA1); GitLab `X-Gitlab-Token`
+- Container image: distroless, non-root, about 10 MB, signed with cosign
+  (keyless) and shipped with a signed SPDX SBOM
+- Helm chart with restricted Pod Security defaults and optional Kyverno image
+  verification
 
-Jenkins is awesome and matchless tool for both CI & CD; but unfortunately its a gold mine if left in wild with wide open access; so, we always want to put it behind a firewall. But when we put it behind firewall then webhooks don't work anymore and no one wants the pull based polling but rather prefer the build to start as soon as there is a commit!
+Operating the service: [RUNBOOK.md](RUNBOOK.md). Changes and upgrade notes:
+[CHANGELOG.md](CHANGELOG.md). Reporting vulnerabilities:
+[SECURITY.md](SECURITY.md).
 
-## SOLUTION
+## How a request is handled
 
-This little proxy makes webhooks start working again!
+For every `POST`, in this order:
 
-### Supported Providers
+1. The path must match `allowedPaths` (if set), otherwise `403`.
+2. The provider headers must be present, otherwise `400`.
+3. If a secret is configured, the signature (GitHub) or token (GitLab) must be
+   valid, otherwise `400 Error validating Hook`.
+4. The sender is checked against `ignoredUsers` and `allowedUser`. Filtered
+   requests get `200 Ignoring request for user: <name>` and are not forwarded.
+   GitHub events without a sender are always ignored.
+5. The request is forwarded to `upstreamURL` + the request path and query, with
+   the body and the provider headers only. The upstream status and body are
+   returned. Upstream status codes of 400 and above are passed through; an
+   unreachable upstream gives `502`.
 
-Currently we support the following git providers out of the box:
+`GET /health` returns `200`.
 
-* Github
-* Gitlab
+## Configuration
 
-### Configuration
+Every flag can also be set as an environment variable with the `GWP_` prefix.
+Flags win over environment variables.
 
-GitWebhookProxy can be configured by providing the following arguments either via command line or via environment variables:
+| Flag                   | Environment variable     | Default    | Description                                                                                      |
+| ---------------------- | ------------------------ | ---------- | ------------------------------------------------------------------------------------------------ |
+| `--upstreamURL`        | `GWP_UPSTREAMURL`        | (required) | Base URL that accepted webhooks are forwarded to.                                                |
+| `--provider`           | `GWP_PROVIDER`           | `github`   | `github` or `gitlab`.                                                                            |
+| `--secret`             | `GWP_SECRET`             | `""`       | Webhook secret (GitHub) or token (GitLab). If empty, requests are not validated.                 |
+| `--allowedPaths`       | `GWP_ALLOWEDPATHS`       | `""` (all) | Comma-separated paths. `/a` allows `/a` and `/a/...`, not `/ab`.                                 |
+| `--ignoredUsers`       | `GWP_IGNOREDUSERS`       | `""`       | Comma-separated senders to drop.                                                                 |
+| `--allowedUser`        | `GWP_ALLOWEDUSER`        | `""` (all) | Comma-separated senders to accept; everyone else is dropped.                                     |
+| `--listen`             | `GWP_LISTEN`             | `:8080`    | Listen address.                                                                                  |
+| `--insecureSkipVerify` | `GWP_INSECURESKIPVERIFY` | `false`    | Skip TLS verification of the upstream. Only for trusted upstreams with self-signed certificates. |
 
-| Parameter     | Description                                                                       | Default  | Example                                    |
-|---------------|-----------------------------------------------------------------------------------|----------|--------------------------------------------|
-| listenAddress | Address on which the proxy listens.                                               | `:8080`  | `127.0.0.1:80`                             |
-| upstreamURL   | URL to which the proxy requests will be forwarded (required)                      |          | `https://someci-instance-url.com/webhook/` |
-| secret        | Secret of the Webhook API. If not set validation is not made.                     |          | `iamasecret`                               |
-| provider      | Git Provider which generates the Webhook                                          | `github` | `github` or `gitlab`                       |
-| allowedPaths  | Comma-Separated String List of allowed paths on the proxy                         |          | `/project` or `github-webhook/,project/`   |
-| ignoredUsers  | Comma-Separated String List of users to ignore while proxying Webhook request     |          | `someuser`                                 |
-| allowedUsers  | Comma-Separated String List of users to allow while proxying Webhook request      |          | `someuser`                                 |
+Run the proxy without a secret only behind another layer that authenticates
+the sender.
 
-## DEPLOYING TO KUBERNETES
+## Run
 
-The GitWebhookProxy can be deployed with vanilla manifests or Helm Charts.
+### Kubernetes (Helm)
 
-### Vanilla Manifests
+```sh
+kubectl create secret generic gitwebhookproxy-secret \
+  --from-literal=secret='<webhook secret>'
 
-For Vanilla manifests, you can either first clone the respository or download the `deployments/kubernetes/gitwebhookproxy.yaml` file only.
+helm install gwp oci://ghcr.io/schwichtgit/charts/gitwebhookproxy \
+  --version 0.3.0 \
+  --set config.upstreamURL=http://jenkins.jenkins.svc:8080 \
+  --set secret.existingSecret=gitwebhookproxy-secret
 
-#### Configuring
-
-Below mentioned attributes in `gitwebhookproxy.yaml` have been hard coded to run in our cluster. Please make sure to update values of these according to your own configuration.
-
-1. Change below mentioned attribute's values in `Ingress` in `gitwebhookproxy.yaml`
-
-```yaml
- rules:
-  - host: gitwebhookproxy.example.com
+helm test gwp
 ```
 
-```yaml
-  tls:
-  - hosts:
-    - gitwebhookproxy.example.com
+Requires Kubernetes 1.27 or later. See the
+[chart README](deployments/kubernetes/chart/gitwebhookproxy/README.md) for all
+values, Ingress and GKE examples, Kyverno image verification, and the
+migration from chart 0.2.x (a reinstall is required).
+
+### Container
+
+```sh
+docker run --rm -p 8080:8080 \
+  -e GWP_UPSTREAMURL=http://jenkins.example.com \
+  -e GWP_SECRET='<webhook secret>' \
+  ghcr.io/schwichtgit/gitwebhookproxy:0.3.0
 ```
 
-2. Change below mentioned attribute's values in `Secret` in `gitwebhookproxy.yaml`
+Images are tagged `X.Y.Z` and `X.Y` for `linux/amd64` and `linux/arm64`. There
+is no `latest` tag. The image has no shell; the entrypoint is
+`/gitwebhookproxy` and flags are passed as container arguments.
 
-```yaml
-data:
-  secret: example
+### Binary
+
+Release archives for Linux, macOS and Windows (amd64, arm64) are attached to
+each [GitHub release](https://github.com/schwichtgit/GitWebhookProxy/releases).
+
+```sh
+./gitwebhookproxy --upstreamURL=http://jenkins.example.com --secret='<webhook secret>'
 ```
 
-3. Change below mentioned attribute's values in `ConfigMap` in `gitwebhookproxy.yaml`
+## Configure the webhook
 
-```yaml
-data:
-  provider: github
-  upstreamURL: https://jenkins.example.com
-  allowedPaths: /github-webhook,/project
-  ignoredUsers: stakater-user
+- GitHub: Payload URL `https://<proxy host>/<path>`, content type
+  `application/json`, and the same secret as the proxy. GitHub sends both
+  signature headers; the proxy uses `X-Hub-Signature-256`. Step by step:
+  [docs/github-webhook.md](docs/github-webhook.md).
+- GitLab: URL `https://<proxy host>/<path>` and the proxy secret as the
+  secret token.
+
+## Verify a release
+
+Everything is signed keyless by the release workflow. The certificate identity
+is the workflow file on the release tag:
+
+```sh
+ID='https://github.com/schwichtgit/GitWebhookProxy/.github/workflows/release.yml@refs/tags/v0.3.0'
+ISSUER='https://token.actions.githubusercontent.com'
+
+# Image signature
+cosign verify --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER" \
+  ghcr.io/schwichtgit/gitwebhookproxy:0.3.0
+
+# SBOM attestation of one platform image
+cosign verify-attestation --type spdxjson \
+  --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER" \
+  ghcr.io/schwichtgit/gitwebhookproxy@<linux/amd64 digest>
+
+# Release archives: verify the checksums file, then the archives against it
+cosign verify-blob --bundle gitwebhookproxy_0.3.0_checksums.txt.sigstore.json \
+  --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER" \
+  gitwebhookproxy_0.3.0_checksums.txt
+sha256sum --ignore-missing -c gitwebhookproxy_0.3.0_checksums.txt
+
+# Helm chart
+cosign verify --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER" \
+  ghcr.io/schwichtgit/charts/gitwebhookproxy:0.3.0
 ```
 
-#### Deploying
+## FIPS 140-3
 
-Then you can deploy GitwebhookProxy by running the following kubectl commands:
+Release binaries, the container image and `make build` are built with
+`GOFIPS140=v1.0.0`. This selects Go Cryptographic Module v1.0.0, which is
+CMVP-validated under certificate 5247. The binary runs in FIPS 140-3 mode
+without further settings and logs
+`FIPS 140-3 mode enabled (Go Cryptographic Module v1.0.0)` at startup. In this
+mode `crypto/tls` negotiates only approved protocol versions, cipher suites
+and key exchanges. Build with `GOFIPS140=off` to turn it off. See
+<https://go.dev/doc/security/fips140>.
 
-```bash
-kubectl apply -f gitwebhookproxy.yaml -n <namespace>
+## Development
+
+All tools are pinned in `mise.toml` and installed with
+[mise](https://mise.jdx.dev).
+
+```sh
+mise install     # pinned toolchain
+make help        # list targets
+make build       # ./gitwebhookproxy
+make cover       # tests with race detector, fails below 85% coverage
+make qa          # all static QA gates, as run in CI
+make image       # container image
+make image-scan  # trivy CVE and secret scan of the image
 ```
 
-*Note:* Make sure to update the `port` in deployment.yaml as well as service.yaml if you change the default `listenAddress` port.
-
-### Helm Charts
-
-Alternatively if you have configured helm on your cluster, you can add gitwebhookproxy to helm from our public chart repository and deploy it via helm using below mentioned commands
-
-1. Add the chart repo:
-
-   i. `helm repo add stakater https://stakater.github.io/stakater-charts/`
-
-   ii. `helm repo update`
-2. Set configuration as discussed in the `Configuring` section
-
-   i. `helm fetch --untar stakater/gitwebhookproxy`
-
-   ii. Open and edit `gitwebhookproxy/values.yaml` in a text editor and update the values mentioned in `Configuring` section.
-
-3. Install the chart
-   * `helm install stakater/gitwebhookproxy -f gitwebhookproxy/values.yaml -n gitwebhookproxy`
-
-## Running outside Kubernetes
-
-### Run with Docker
-
-To run the docker container outside of Kubernetes, you can pass the configuration as the Container Entrypoint arguments.
-The docker image is available on docker hub. Example below:
-
-`docker run stakater/gitwebhookproxy:v0.2.63 -listen :8080 -upstreamURL google.com -provider github -secret "test"`
-
-### Run with Docker compose
-
-For docker compose, the syntax is a bit different
-
-```yaml
-jenkinswebhookproxy: 
-    image: 'stakater/gitwebhookproxy:latest'
-    command: ["-listen", ":8080", "-secret", "test", "-upstreamURL", "jenkins.example.com, "-allowedPaths", "/github-webhook,/ghprbhook"]
-    restart: on-failure
-```
-
-## Troubleshooting
-### 405 Method Not Allowed with Jenkins & github plugin
-If you get the following error when setting up webhooks for your jobs in Jenkins, make sure you have the trailing `/` in the webhook configured in Jenkins. 
-```
-Error Redirecting '/github-webhook' to upstream', Upstream Redirect Status: 405 Method Not Allowed
-```
-
-## Help
-
-**Got a question?**
-File a GitHub [issue](https://github.com/stakater/GitWebhookProxy/issues), or send us an [email](mailto:stakater@gmail.com).
-
-### Talk to us on Slack
-Join and talk to us on the #tools-gwp channel for discussing about GitWebhookProxy
-
-[![Join Slack](https://stakater.github.io/README/stakater-join-slack-btn.png)](https://slack.stakater.com/)
-[![Chat](https://stakater.github.io/README/stakater-chat-btn.png)](https://stakater-community.slack.com/messages/CAQ5A4HGD)
-
-## Contributing
-
-### Bug Reports & Feature Requests
-
-Please use the [issue tracker](https://github.com/stakater/GitWebhookProxy/issues) to report any bugs or file feature requests.
-
-### Developing
-
-PRs are welcome. In general, we follow the "fork-and-pull" Git workflow.
-
- 1. **Fork** the repo on GitHub
- 2. **Clone** the project to your own machine
- 3. **Commit** changes to your own branch
- 4. **Push** your work back up to your fork
- 5. Submit a **Pull request** so that we can review your changes
-
-NOTE: Be sure to merge the latest from "upstream" before making a pull request!
-
-## Changelog
-
-View our closed [Pull Requests](https://github.com/stakater/GitWebhookProxy/pulls?q=is%3Apr+is%3Aclosed).
+Build system, CI and the release process: [build/README.md](build/README.md).
+Releases are cut by pushing a `vX.Y.Z` tag; dependencies are kept current by
+Dependabot and a weekly mise update job.
 
 ## License
 
-Apache2 © [Stakater](http://stakater.com)
-
-## About
-
-`GitWebhookProxy` is maintained by [Stakater][website]. Like it? Please let us know at <hello@stakater.com>
-
-See [our other projects][community]
-or contact us in case of professional services and queries on <hello@stakater.com>
-
-  [website]: http://stakater.com/
-  [community]: https://github.com/stakater/
+Apache License 2.0, see [LICENSE](LICENSE).
